@@ -318,6 +318,8 @@ class GenerationTests(PluginTestCase):
     def test_non_ui_human_message_clears_old_suggestion_without_generating(self):
         llm = FakeLLM(text="Should not run")
         module, ctx = self.start(llm)
+        module._is_human_messaging_turn = lambda sid='': True
+        module._created_in_ui = lambda sid: False
         self.store.put_suggestion("s-shared", "Old desktop pill")
         ctx.hooks["pre_llm_call"](session_id="s-shared", platform="telegram", user_message="hi from phone")
         self.assertFalse(self.has("s-shared"))
@@ -325,6 +327,87 @@ class GenerationTests(PluginTestCase):
         time.sleep(0.2)
         self.assertFalse(self.has("s-shared"))
         self.assertEqual(llm.calls, [])
+
+    def handed_off(self, llm, human=True, created_in_ui=True):
+        module, ctx = self.start(llm)
+        module._is_human_messaging_turn = lambda sid='': human
+        module._created_in_ui = lambda sid: created_in_ui
+        return module, ctx
+
+    def test_desktop_chat_handed_off_to_telegram_still_gets_a_pill(self):
+        # Issue #6: /handoff telegram repoints the same session row; Desktop still reads that id.
+        llm = FakeLLM(text="Sigue con la prueba")
+        module, ctx = self.handed_off(llm)
+        self.store.put_suggestion("s-handoff", "Old pill")
+        ctx.hooks["pre_llm_call"](session_id="s-handoff", platform="telegram", user_message="hola desde el cel")
+        self.assertFalse(self.has("s-handoff"))
+        self.turn_done(ctx, "s-handoff", platform="telegram", user_message="hola desde el cel")
+        time.sleep(0.3)
+        self.assertEqual(self.suggestion("s-handoff")["text"], "Sigue con la prueba")
+        self.assertEqual(len(llm.calls), 1)
+
+    def test_ordinary_telegram_chat_still_never_spends_a_call(self):
+        llm = FakeLLM(text="Should not run")
+        module, ctx = self.handed_off(llm, created_in_ui=False)
+        self.turn_done(ctx, "s-tg", platform="telegram", user_message="hola")
+        time.sleep(0.2)
+        self.assertEqual(llm.calls, [])
+
+    def test_background_wake_in_a_handed_off_chat_neither_clears_nor_generates(self):
+        llm = FakeLLM(text="Should not run")
+        module, ctx = self.handed_off(llm, human=False)
+        self.store.put_suggestion("s-wake", "Keep me")
+        ctx.hooks["pre_llm_call"](session_id="s-wake", platform="telegram", user_message="Continue working on the goal")
+        self.turn_done(ctx, "s-wake", platform="telegram", user_message="Continue working on the goal")
+        time.sleep(0.2)
+        self.assertEqual(self.suggestion("s-wake")["text"], "Keep me")
+        self.assertEqual(llm.calls, [])
+
+    def test_handoff_announcement_neither_clears_nor_generates(self):
+        llm = FakeLLM(text="Should not run")
+        module, ctx = self.handed_off(llm)  # even if it carried a message id
+        self.store.put_suggestion("s-ann", "Keep me")
+        msg = '[Session was just handed off from CLI ("x") to this channel. Briefly confirm.]'
+        ctx.hooks["pre_llm_call"](session_id="s-ann", platform="telegram", user_message=msg)
+        self.turn_done(ctx, "s-ann", platform="telegram", user_message=msg)
+        time.sleep(0.2)
+        self.assertEqual(self.suggestion("s-ann")["text"], "Keep me")
+        self.assertEqual(llm.calls, [])
+
+    def test_a_wake_reusing_the_last_message_id_is_not_a_person(self):
+        llm = FakeLLM(text="Sigue")
+        module, ctx = self.start(llm)
+        module._created_in_ui = lambda sid: True
+        ids = iter(["101", "101", "102"])  # person, then a wake on the same route, then a person
+        module._current_message_id = lambda: next(ids)
+        self.assertTrue(module._is_human_messaging_turn("s"))
+        self.assertFalse(module._is_human_messaging_turn("s"))
+        self.assertTrue(module._is_human_messaging_turn("s"))
+
+    def test_post_hook_uses_the_pre_hook_decision_for_the_turn(self):
+        llm = FakeLLM(text="Sigue")
+        module, ctx = self.start(llm)
+        module._created_in_ui = lambda sid: True
+        module._current_message_id = lambda: "555"
+        ctx.hooks["pre_llm_call"](session_id="s-turn", platform="telegram", user_message="hola", turn_id="t1")
+        self.turn_done(ctx, "s-turn", platform="telegram", user_message="hola", turn_id="t1")  # same id: still human
+        time.sleep(0.3)
+        self.assertEqual(len(llm.calls), 1)
+
+    def test_created_source_lookup_failure_means_no(self):
+        module, ctx = self.start(FakeLLM(text="x"))
+        import builtins
+        real_import = builtins.__import__
+
+        def boom(name, *a, **k):
+            if name == "hermes_state":
+                raise ImportError("no host")
+            return real_import(name, *a, **k)
+        builtins.__import__ = boom
+        try:
+            self.assertFalse(module._created_in_ui("s-x"))
+        finally:
+            builtins.__import__ = real_import
 
     def test_turn_cache_is_bounded_lru(self):
         module, ctx = self.start(FakeLLM(text="ok"))
