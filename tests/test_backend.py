@@ -400,7 +400,7 @@ class GenerationTests(PluginTestCase):
         real_import = builtins.__import__
 
         def boom(name, *a, **k):
-            if name == "hermes_state":
+            if name in ("persistence_assembly", "hermes_state"):
                 raise ImportError("no host")
             return real_import(name, *a, **k)
         builtins.__import__ = boom
@@ -408,6 +408,45 @@ class GenerationTests(PluginTestCase):
             self.assertFalse(module._created_in_ui("s-x"))
         finally:
             builtins.__import__ = real_import
+
+    def fake_storage(self, rows):
+        """A stand-in ``persistence_assembly`` whose reader serves *rows* (id → created_source)."""
+        import contextlib
+        import sys
+        import types
+        opened = []
+
+        @contextlib.contextmanager
+        def open_persistence_reader(profile_dir):
+            opened.append(profile_dir)
+            get = lambda sid: types.SimpleNamespace(created_source=rows[sid]) if sid in rows else None
+            yield types.SimpleNamespace(sessions=types.SimpleNamespace(get=get))
+
+        fake = types.ModuleType("persistence_assembly")
+        fake.open_persistence_reader = open_persistence_reader
+        fake.profile_scope = lambda: types.SimpleNamespace(profile_dir="/profile")
+        real = sys.modules.get("persistence_assembly")
+        sys.modules["persistence_assembly"] = fake
+        self.addCleanup(lambda: sys.modules.__setitem__("persistence_assembly", real) if real
+                        else sys.modules.pop("persistence_assembly", None))
+        return opened
+
+    def test_created_source_is_read_through_the_storage_interface(self):
+        module, ctx = self.start(FakeLLM(text="x"))
+        opened = self.fake_storage({"s-desk": "desktop", "s-tui": "TUI", "s-tg": "telegram"})
+        self.assertTrue(module._created_in_ui("s-desk"))
+        self.assertTrue(module._created_in_ui("s-tui"))
+        self.assertFalse(module._created_in_ui("s-tg"))
+        self.assertTrue(module._created_in_ui("s-desk"))  # cached: no second read
+        self.assertEqual(opened, ["/profile"] * 3)
+
+    def test_a_missing_session_row_is_asked_again_next_turn(self):
+        module, ctx = self.start(FakeLLM(text="x"))
+        rows = {}
+        self.fake_storage(rows)
+        self.assertFalse(module._created_in_ui("s-new"))
+        rows["s-new"] = "desktop"
+        self.assertTrue(module._created_in_ui("s-new"))
 
     def test_turn_cache_is_bounded_lru(self):
         module, ctx = self.start(FakeLLM(text="ok"))

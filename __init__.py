@@ -491,27 +491,42 @@ _UI_CREATED_SOURCES = frozenset({"desktop", "tui"})
 _created_in_ui_cache: "OrderedDict[str, bool]" = OrderedDict()
 
 
-def _created_in_ui(session_id: str) -> bool:
-    """True when the conversation was created on a surface that renders the pill (Desktop, TUI),
-    even if it now runs on a messaging route (``/handoff telegram`` repoints the same row and keeps
-    its ``created_source``). Read through the public ``hermes_state.SessionDB`` in the calling
-    profile's scope; any failure means "no" (the old behaviour)."""
-    with _lock:
-        if session_id in _created_in_ui_cache:
-            return _created_in_ui_cache[session_id]
+def _read_created_source(session_id: str):
+    """The session row's ``created_source`` in the calling profile's scope, or None for no row.
+    Hermes >= 0.23.3: the storage interface the plugin guide names (``open_persistence_reader``,
+    read-only: never creates, migrates or repairs the store). Older hosts only have the
+    ``hermes_state`` compatibility module, which is deprecated and removed in v0.27.0."""
     try:
+        from persistence_assembly import open_persistence_reader, profile_scope
+    except ImportError:
         from hermes_state import SessionDB
         db = SessionDB(read_only=True)
         try:
             row = db.get_session(session_id)
         finally:
             db.close()
+        return (row or {}).get("created_source")
+    with open_persistence_reader(profile_scope().profile_dir) as store:
+        record = store.sessions.get(session_id)
+    return None if record is None else getattr(record, "created_source", None)
+
+
+def _created_in_ui(session_id: str) -> bool:
+    """True when the conversation was created on a surface that renders the pill (Desktop, TUI),
+    even if it now runs on a messaging route (``/handoff telegram`` repoints the same row and keeps
+    its ``created_source``; a compression child inherits it). Any failure means "no" (the old
+    behaviour)."""
+    with _lock:
+        if session_id in _created_in_ui_cache:
+            return _created_in_ui_cache[session_id]
+    try:
+        created_source = _read_created_source(session_id)
     except Exception:  # noqa: BLE001 — older host, plugin-host isolation, locked db
         logger.debug("next-prompt: created_source lookup failed for %s", session_id, exc_info=True)
         return False
-    if not row:
+    if not created_source:  # no row (yet): ask again next turn instead of caching a "no"
         return False
-    found = str(row.get("created_source") or "").strip().lower() in _UI_CREATED_SOURCES
+    found = str(created_source).strip().lower() in _UI_CREATED_SOURCES
     with _lock:
         _created_in_ui_cache[session_id] = found
         while len(_created_in_ui_cache) > 512:
