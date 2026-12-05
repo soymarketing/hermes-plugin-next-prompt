@@ -70,6 +70,7 @@ _SYNTHETIC_USER_PREFIXES = (
     "[async delegation complete",
     "[async batch complete",
     "[your active task list was preserved across context compression]",
+    "[session was just handed off",
 )
 
 
@@ -485,11 +486,119 @@ def _is_synthetic_turn(kwargs: dict) -> bool:
     return isinstance(user_msg, str) and user_msg.lstrip().lower().startswith(_SYNTHETIC_USER_PREFIXES)
 
 
+# Surfaces that render the pill, as a session row's ``created_source``.
+_UI_CREATED_SOURCES = frozenset({"desktop", "tui"})
+_created_in_ui_cache: "OrderedDict[str, bool]" = OrderedDict()
+
+
+def _read_created_source(session_id: str):
+    """The session row's ``created_source`` in the calling profile's scope, or None for no row.
+    Hermes >= 0.23.3: the storage interface the plugin guide names (``open_persistence_reader``,
+    read-only: never creates, migrates or repairs the store). Older hosts only have the
+    ``hermes_state`` compatibility module, which is deprecated and removed in v0.27.0."""
+    try:
+        from persistence_assembly import open_persistence_reader, profile_scope
+    except ImportError:
+        from hermes_state import SessionDB
+        db = SessionDB(read_only=True)
+        try:
+            row = db.get_session(session_id)
+        finally:
+            db.close()
+        return (row or {}).get("created_source")
+    with open_persistence_reader(profile_scope().profile_dir) as store:
+        record = store.sessions.get(session_id)
+    return None if record is None else getattr(record, "created_source", None)
+
+
+def _created_in_ui(session_id: str) -> bool:
+    """True when the conversation was created on a surface that renders the pill (Desktop, TUI),
+    even if it now runs on a messaging route (``/handoff telegram`` repoints the same row and keeps
+    its ``created_source``; a compression child inherits it). Any failure means "no" (the old
+    behaviour)."""
+    with _lock:
+        if session_id in _created_in_ui_cache:
+            return _created_in_ui_cache[session_id]
+    try:
+        created_source = _read_created_source(session_id)
+    except Exception:  # noqa: BLE001 — older host, plugin-host isolation, locked db
+        logger.debug("next-prompt: created_source lookup failed for %s", session_id, exc_info=True)
+        return False
+    if not created_source:  # no row (yet): ask again next turn instead of caching a "no"
+        return False
+    found = str(created_source).strip().lower() in _UI_CREATED_SOURCES
+    with _lock:
+        _created_in_ui_cache[session_id] = found
+        while len(_created_in_ui_cache) > 512:
+            _created_in_ui_cache.popitem(last=False)
+    return found
+
+
+# Hooks expose no "a person sent this" field yet (MessageEvent.internal stays in the gateway). The
+# turn's platform message id is the closest public signal: self-injected wakes carry none or reuse
+# the route's last one, so only a NEW id per session counts as a person's message.
+_last_message_id: "OrderedDict[str, str]" = OrderedDict()
+_human_turns: "OrderedDict[str, bool]" = OrderedDict()
+
+
+def _current_message_id() -> str:
+    try:
+        from gateway.session_context import get_session_env
+        return str(get_session_env("HERMES_SESSION_MESSAGE_ID", "") or "")
+    except Exception:  # noqa: BLE001 — no gateway in this process: cannot tell
+        return ""
+
+
+def _is_human_messaging_turn(session_id: str = "") -> bool:
+    """True for a messaging turn a person sent (a message id this session has not seen yet)."""
+    msg_id = _current_message_id()
+    if not msg_id:
+        return False
+    with _lock:
+        fresh = _last_message_id.get(session_id) != msg_id
+        _last_message_id[session_id] = msg_id
+        _last_message_id.move_to_end(session_id)
+        while len(_last_message_id) > 512:
+            _last_message_id.popitem(last=False)
+    return fresh
+
+
+def _note_turn(turn_id, human: bool) -> None:
+    if not turn_id:
+        return
+    with _lock:
+        _human_turns[str(turn_id)] = human
+        while len(_human_turns) > 512:
+            _human_turns.popitem(last=False)
+
+
+def _turn_was_human(kwargs: dict, session_id: str) -> bool:
+    """What ``pre_llm_call`` decided for this turn; without its turn id, ask again."""
+    turn_id = kwargs.get("turn_id")
+    with _lock:
+        if turn_id and str(turn_id) in _human_turns:
+            return _human_turns.pop(str(turn_id))
+    return _is_human_messaging_turn(session_id)
+
+
+def _renders_pill(kwargs: dict, session_id: str) -> bool:
+    """Whether this turn belongs to a conversation someone reads in a surface with the pill."""
+    if (kwargs.get("platform") or "") in _UI_PLATFORMS:
+        return True
+    return _turn_was_human(kwargs, session_id) and _created_in_ui(session_id)
+
+
 def _on_pre_llm_call(**kwargs) -> None:
     """The user sent their own next message: any pending suggestion is moot."""
     session_id = kwargs.get("session_id") or ""
     if not session_id or _is_synthetic_turn(kwargs):
         return
+    # On a messaging route only a person's message makes the pill moot; a background wake must not.
+    if (kwargs.get("platform") or "") not in _UI_PLATFORMS:
+        human = _is_human_messaging_turn(session_id)
+        _note_turn(kwargs.get("turn_id"), human)
+        if not human:
+            return
     with _lock:
         _turn_seq[session_id] = _turn_seq.get(session_id, 0) + 1
         store.clear(session_id)
@@ -504,9 +613,9 @@ def _on_post_llm_call(**kwargs) -> None:
     messages = kwargs.get("conversation_history") or []
     if not session_id or len(messages) < 2:
         return
-    # Only surfaces that render the pill; messaging/synthetic turns would
-    # spend an LLM call on a suggestion nobody can see.
-    if _is_synthetic_turn(kwargs) or (kwargs.get("platform") or "") not in _UI_PLATFORMS:
+    # Only conversations shown in a surface that renders the pill (including a Desktop chat handed
+    # off to Telegram); other messaging and synthetic turns would spend a call nobody can see.
+    if _is_synthetic_turn(kwargs) or not _renders_pill(kwargs, session_id):
         return
     context = _build_context(messages, settings["max_context_messages"])
     last_user = _last_user_text(messages)
