@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.3.8
+
+- **Suggestions keep coming after `/handoff telegram`.** A chat started in
+  Desktop (or the TUI) and handed off to Telegram stopped getting pills in
+  Desktop, because turns on a messaging platform never generated one. They
+  now do when the conversation was created in Desktop or the TUI and a
+  person sent the message. Ordinary Telegram chats still never spend a call.
+  Background work (goal continuation, Kanban, process notices) and the
+  handoff announcement neither generate nor clear a pill. Thanks to
+  @adreamart for the report (#6).
+- **No `hermes_state` deprecation warning.** The plugin reads the session's
+  origin through the storage interface Hermes 0.23.3+ provides, and falls
+  back to `hermes_state` only on older hosts.
+
 ## 0.3.7
 
 - **"Generate suggestion" works on a dashboard backend.** Desktop connected
