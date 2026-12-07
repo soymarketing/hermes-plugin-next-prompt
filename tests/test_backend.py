@@ -580,6 +580,23 @@ class ContextAndCleanTests(unittest.TestCase):
         sample = tail.split('"', 1)[1].rsplit('"', 1)[0]
         self.assertLessEqual(len(sample), self.m._LANGUAGE_SAMPLE_CHARS + 1, "the sample is capped")
 
+    def test_language_ignores_injected_notices(self):
+        history = [
+            {"role": "user", "content": "Sí, cierra el #2 y revisa el #58 contra la evidencia"},
+            {"role": "assistant", "content": "La revisión del #58 está corriendo."},
+            {"role": "user", "content": "[ASYNC DELEGATION BATCH COMPLETE — deleg_4801ea25]\n"
+                                        "A background fan-out unit you dispatched earlier has finished."},
+            {"role": "assistant", "content": "Veredicto: no fusiones el #58 tal cual."},
+        ]
+        self.assertTrue(self.m._last_user_text(history).startswith("Sí, cierra el #2"))
+        for notice in ("[ASYNC DELEGATION COMPLETE — d1] done", "[async batch complete] x",
+                       "[ASYNC SOMETHING NEW COMPLETE — x] y", "[SYSTEM: model changed]",
+                       "[IMPORTANT: Background process proc_1 finished]"):
+            self.assertTrue(self.m._is_injected_notice(notice), notice)
+            self.assertEqual(self.m._last_user_text([{"role": "user", "content": notice}]), "")
+        self.assertFalse(self.m._is_injected_notice("[WIP] revisa el async y dime si está complete"))
+        self.assertFalse(self.m._is_injected_notice("Async complete? revisa"))
+
     def test_language_reminder_without_a_user_message(self):
         self.assertEqual(self.m._last_user_text([{"role": "assistant", "content": "hola"}]), "")
         _, user = self.m._prompt_messages("[Agent]: hola", "")
