@@ -219,11 +219,24 @@ _LANGUAGE_REMINDER = (
 _LANGUAGE_SAMPLE_CHARS = 200
 
 
+# Any "[ASYNC ... COMPLETE" result Hermes injects as a user message (single delegation, fan-out
+# batch, future variants): a pattern, so a new wording can't pass for the user's own voice.
+_ASYNC_NOTICE = re.compile(r"^\[async [a-z ]*complete\b")
+
+
+def _is_injected_notice(text: str) -> bool:
+    """A user-role message Hermes wrote (background results, system notes), not the person."""
+    head = text.lstrip().lower()
+    return head.startswith(_SYNTHETIC_USER_PREFIXES) or bool(_ASYNC_NOTICE.match(head))
+
+
 def _last_user_text(messages: list) -> str:
+    """The person's last message, for the language rule. Injected notices are skipped: they are
+    English whatever the user speaks, and quoting one turned a Spanish chat's pill English."""
     for msg in reversed(messages):
         if isinstance(msg, dict) and msg.get("role") == "user":
             text = _text_of(msg)
-            if text:
+            if text and not _is_injected_notice(text):
                 return text
     return ""
 
