@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.3.9
+
+- **Pills stay in the user's language after delegated work.** Hermes
+  injects fan-out results as a user message (`[ASYNC DELEGATION BATCH
+  COMPLETE ...]`) that no synthetic prefix covered, so the language reminder
+  quoted it and a Spanish chat got an English pill; sending it turned the
+  whole conversation English. The language now comes from the person's last
+  message, skipping any injected notice, including future `[ASYNC ...
+  COMPLETE` wordings (#9).
+
 ## 0.3.8
 
 - **Suggestions keep coming after `/handoff telegram`.** A chat started in
