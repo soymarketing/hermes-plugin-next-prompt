@@ -45,6 +45,14 @@ or *dismiss suggestion*:
 
 ## Using it
 
+- **Optional Tab cycling.** On hosts with `composer.tabSuggestions`, run
+  **Next Prompt: toggle Tab cycling** from the command palette. It starts off.
+  Press **Tab** to start with the first reply or **Shift+Tab** to start with
+  the last. Switch direction at any time. Moving past either end clears the
+  field. Press the same shortcut again to reach the next or previous control.
+  Refocus the empty composer to start again. The pills remain available
+  after deletion. Editing your draft stops
+  cycling. **Enter** sends as usual. Run the command again to turn it off.
 - **Click the pill** or press **Ctrl/⌘+Shift+Y** to use the suggestion. The
   shortcut only acts on the suggestion shown in the chat you are looking at,
   and does nothing while that chat is working. Change it in
