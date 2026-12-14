@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
 import { contribution, expand, find, loadPlugin, makeCtx, PLUGIN_SOURCE, resetCalls, serve, sleep, textOf, view } from './harness.mjs'
-import { calls, host, queries } from './stubs/sdk.mjs'
+import { calls, COMPOSER_AREAS, host, queries } from './stubs/sdk.mjs'
 
 const plugin = await loadPlugin()
 const ctx = makeCtx()
@@ -533,4 +533,40 @@ test('palette generate reports a missing turn from the RPC without calling REST'
   }
   assert.equal(ctx.restCalls.length, before)
   assert.equal(calls.notify.at(-1)?.message, 'nothingToGenerate')
+})
+
+test('Tab cycling is opt-in and only offers the focused idle chat', () => {
+  const provider = contribution(ctx, 'composer.tabSuggestions').data
+  const toggle = command('next-prompt.toggle-tab')
+  host.state.focusedSessionId.set('runtime-A')
+  view('A')
+  serve('A', { ...suggestion('A', 'First'), options: ['First', 'Second'] })
+  render()
+  assert.equal(provider.resolve(), null)
+  toggle.run()
+  assert.equal(ctx.storage.get('tabCycle'), true)
+  assert.deepEqual(provider.resolve().options, ['First', 'Second'])
+  assert.equal(provider.resolve().sessionId, 'runtime-A')
+  view('B')
+  assert.equal(provider.resolve(), null)
+  view('A', true)
+  assert.equal(provider.resolve(), null)
+  view('A')
+  toggle.run()
+  assert.equal(provider.resolve(), null)
+})
+
+test('older hosts keep the original shortcuts without a Tab command', () => {
+  const older = makeCtx()
+  const area = COMPOSER_AREAS.tabSuggestions
+  delete COMPOSER_AREAS.tabSuggestions
+  try {
+    plugin.register(older)
+    assert.ok(contribution(older, 'keybinds'))
+    assert.ok(contribution(older, 'composer.underside'))
+    assert.ok(!older.contributions.some(c => c.data?.id === 'next-prompt.toggle-tab'))
+  } finally {
+    COMPOSER_AREAS.tabSuggestions = area
+    older.disposers.forEach(dispose => dispose())
+  }
 })

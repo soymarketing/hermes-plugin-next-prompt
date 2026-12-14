@@ -13,7 +13,7 @@
  * When the suggestion could not be generated, a muted note says why instead.
  */
 
-import { atom, cn, Codicon, haptic, host, KEYBINDS_AREA, PALETTE_AREA, Tip, usePluginI18n, useQuery, useValue } from '@hermes/plugin-sdk'
+import { atom, cn, Codicon, COMPOSER_AREAS, haptic, host, KEYBINDS_AREA, PALETTE_AREA, Tip, usePluginI18n, useQuery, useValue } from '@hermes/plugin-sdk'
 import { useEffect } from 'react'
 import { jsx, jsxs } from 'react/jsx-runtime'
 
@@ -432,6 +432,7 @@ export default {
         tip: 'Click to put this follow-up in the composer · ⌘/Ctrl-click to send it now',
         tipChoice: 'Click to add this option to the composer; add more to combine them · ⌘/Ctrl-click to send it now',
         dismiss: 'Dismiss suggestion',
+        toggleTab: 'Next Prompt: toggle Tab cycling',
         useLabel: 'Next Prompt: use suggestion',
         dismissLabel: 'Next Prompt: dismiss suggestion',
         generateLabel: 'Next Prompt: generate suggestion',
@@ -460,6 +461,7 @@ export default {
         tip: 'Clic para ponerlo en el compositor · ⌘/Ctrl-clic para enviarlo ya',
         tipChoice: 'Clic para sumar esta opción al compositor; suma varias para combinarlas · ⌘/Ctrl-clic para enviarla ya',
         dismiss: 'Descartar sugerencia',
+        toggleTab: 'Next Prompt: activar o desactivar el ciclo con Tab',
         useLabel: 'Next Prompt: usar sugerencia',
         dismissLabel: 'Next Prompt: descartar sugerencia',
         generateLabel: 'Next Prompt: generar sugerencia',
@@ -494,6 +496,35 @@ export default {
     })
 
     const t = key => ctx.i18n.t(key)
+    // Older hosts keep the existing pills and keyboard shortcut.
+    if (COMPOSER_AREAS?.tabSuggestions) {
+      let enabled = ctx.storage.get('tabCycle', false) === true
+      ctx.register({
+        id: 'tab-cycle',
+        area: COMPOSER_AREAS.tabSuggestions,
+        data: {
+          resolve() {
+            const entry = enabled && current()
+            const sessionId = host.state.focusedSessionId.get()
+            if (!entry || !sessionId) return null
+            return { sessionId, key: entry.handledKey, options: optionsOf(entry.suggestion) }
+          }
+        }
+      })
+      ctx.register({
+        id: 'toggle-tab',
+        area: PALETTE_AREA,
+        data: {
+          id: 'next-prompt.toggle-tab',
+          label: t('toggleTab'),
+          detail: () => enabled ? '✓' : '',
+          run() {
+            enabled = !enabled
+            ctx.storage.set('tabCycle', enabled)
+          }
+        }
+      })
+    }
     ctx.registerMany([
       {
         id: 'use-keybind',

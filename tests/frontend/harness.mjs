@@ -23,6 +23,7 @@ export async function loadPlugin() {
 
 export function makeCtx() {
   const ctx = {
+    storage: new Map(),
     contributions: [],
     disposers: [],
     restCalls: [],

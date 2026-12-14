@@ -25,8 +25,9 @@ export const haptic = () => {}
 export const KEYBINDS_AREA = 'keybinds'
 export const PALETTE_AREA = 'palette'
 
+export const COMPOSER_AREAS = { tabSuggestions: 'composer.tabSuggestions' }
 export const host = {
-  state: { focusedStoredSessionId: mk(null), busy: mk(false) },
+  state: { focusedSessionId: mk(null), focusedStoredSessionId: mk(null), busy: mk(false) },
   notify: message => calls.notify.push(message),
   notifyError: (error, message) => calls.err.push(message)
 }
